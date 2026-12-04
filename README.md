@@ -64,6 +64,12 @@ In **Booth Details**, enter **Booth Size** as dimensions with their unit and **B
 
 Excel and PDF exports reflect the currently filtered sponsor list, use English headings, and show SAR. Excel includes separate sheets for sponsors, payments, benefits and attachment metadata. PDF includes a summary and each selected sponsor's details. Both reports include booth dimensions, location and clearly labeled location/design attachment metadata; they do not embed document contents.
 
+## Exhibition
+
+Open **Exhibition** from the workspace header for the interactive **Floor plan**, **Booth designs**, and **Renders** tabs. A floor-plan pin links a live sponsor record to an optional design group. Editors can place a pin on the map or enter its coordinates. Save positions after placing the pins.
+
+An editor can add a plan, upload design guides or renders, and choose **Replace file** on an existing asset. A PDF floor plan needs a PNG, JPEG or WebP preview of the same layout. When replacing the plan, retain the pins only if the preview uses the same geometry. Earlier files remain in version history. New versions default to Preliminary until explicitly marked Approved. Signed preview and download URLs are produced only after workspace authentication. Upload workspace assets through the authenticated site instead of placing them in the public repository.
+
 ## Provided sponsorship packages
 
 The user's sponsorship PDF defines Digital Transformation Sponsor, Cybersecurity Sponsor, Artificial Intelligence Sponsor and Cloud Services Sponsor at SAR 2,000,000 each; Gold Partner at SAR 1,000,000; Silver Partner at SAR 750,000; and Exhibition Booth at SAR 500,000. The new versioned migration adds these definitions and their translated benefits to Supabase once. Existing matching names or IDs are preserved; later edits and deletions are not reset on deployment. See [package source and translation notes](docs/package-catalogue.md).

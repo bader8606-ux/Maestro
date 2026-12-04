@@ -9,6 +9,10 @@ import { reports } from "./reports.mjs";
 import { resolveBrand, officialLogoUrl } from "./brand.mjs";
 import { publicImportKey } from "./import-key.mjs";
 import { detectAttachmentType } from "./document-files.mjs";
+import {
+  exhibitionPlacementUpdateSchema,
+  parseExhibitionForm,
+} from "./exhibition-validation.mjs";
 const bucket = "maestro-files";
 /** @returns {never} */
 const fail = (message, status = 400) => {
@@ -120,15 +124,12 @@ export function createHandler(db, { origins = [] } = {}) {
     });
   };
   const one = async (id) => (await sponsors(id))[0];
-  const upload = async (file, images = false, kind = "") => {
+  const uploadMime = async (file, kind) => {
     if (!(file instanceof Blob) || !file.size || file.size > 10 * 1024 * 1024)
       fail("Each file must be between 1 byte and 10 MB.");
-    const mime = detectAttachmentType(
-      new Uint8Array(await file.arrayBuffer()),
-      kind,
-    );
-    if (images && mime === "application/pdf") fail("A logo must be an image.");
-    const path = crypto.randomUUID();
+    return detectAttachmentType(new Uint8Array(await file.arrayBuffer()), kind);
+  };
+  const storeFile = async (file, mime, path = crypto.randomUUID()) => {
     await checked(
       storage.upload(path, file, { contentType: mime, upsert: false }),
     );
@@ -138,6 +139,157 @@ export function createHandler(db, { origins = [] } = {}) {
       size: file.size,
       name: (file.name || "attachment").slice(0, 240),
     };
+  };
+  const upload = async (file, images = false, kind = "") => {
+    const mime = await uploadMime(file, kind);
+    if (images && mime === "application/pdf") fail("A logo must be an image.");
+    return storeFile(file, mime);
+  };
+  const exhibition = async () => {
+    const rows = await list(() =>
+      table(db, "exhibition_assets")
+        .select("*", { count: "exact" })
+        .order("is_current", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id"),
+    );
+    const assets = await Promise.all(
+      rows.map(async (row) => {
+        const [url, previewUrl] = await Promise.all([
+          signed(row.path),
+          signed(row.preview_path),
+        ]);
+        return {
+          id: row.id,
+          seriesId: row.family_id,
+          kind: row.kind,
+          title: row.title,
+          group: row.display_group,
+          sourceDate: row.source_date || "",
+          approval: row.approval,
+          version: row.version,
+          revision: row.revision,
+          current: row.is_current,
+          createdAt: row.created_at,
+          filename: row.name,
+          mime: row.mime,
+          size: row.size,
+          url,
+          previewUrl,
+          placements: row.placements,
+        };
+      }),
+    );
+    return { assets };
+  };
+  const exhibitVersion = async (id) => {
+    const row = await checked(
+      table(db, "exhibition_assets")
+        .select("kind, revision, is_current")
+        .eq("id", id)
+        .maybeSingle(),
+    );
+    if (!row) fail("Exhibition asset not found.", 404);
+    return row;
+  };
+  const assertCurrentExhibit = (row, revision) => {
+    if (!row.is_current || row.revision !== revision)
+      fail("This exhibition asset changed. Refresh before saving.", 409);
+  };
+  const assertExhibitionSponsors = async (placements) => {
+    const ids = placements.map((pin) => pin.sponsorId);
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const batch = ids.slice(offset, offset + 50);
+      const rows = await checked(
+        table(db, "sponsors").select("id").in("id", batch),
+      );
+      if (rows.length !== batch.length)
+        fail("A placement refers to a sponsor that does not exist.");
+    }
+  };
+  const saveExhibitVersion = async (req, id) => {
+    const form = await req
+      .formData()
+      .catch(() => fail("Choose a file to upload.", 400));
+    const asset = parseExhibitionForm(form, { replacement: Boolean(id) });
+    if (id) {
+      const previous = await exhibitVersion(id);
+      assertCurrentExhibit(previous, asset.revision);
+      if (previous.kind !== asset.kind)
+        fail("A replacement must have the same kind.", 400);
+    }
+    const file = form.get("file"),
+      preview = form.get("preview");
+    const mime = await uploadMime(file, asset.kind);
+    if (asset.kind === "render" && !mime.startsWith("image/"))
+      fail("A render must be an image.");
+    if (preview && asset.kind === "render")
+      fail("Renders use the original image for preview.");
+    const previewMime = preview ? await uploadMime(preview, asset.kind) : null;
+    if (previewMime && !previewMime.startsWith("image/"))
+      fail("An exhibition preview must be an image.");
+    if (
+      asset.kind === "floor-plan" &&
+      mime === "application/pdf" &&
+      !previewMime
+    )
+      fail("Upload an image preview for a PDF floor plan.");
+    await assertExhibitionSponsors(asset.placements);
+
+    const stagedPaths = [];
+    const stage = (blob, type) => {
+      const path = crypto.randomUUID();
+      stagedPaths.push(path);
+      return storeFile(blob, type, path);
+    };
+    let discardFiles = true;
+    try {
+      const original = await stage(file, mime);
+      const previewFile = previewMime
+        ? await stage(preview, previewMime)
+        : null;
+      const values = {
+        ...original,
+        kind: asset.kind,
+        title: asset.title,
+        display_group: asset.group,
+        source_date: asset.sourceDate || null,
+        approval: asset.approval,
+        preview_path: previewFile?.path || null,
+        placements: asset.placements,
+      };
+      // A lost database response can follow a successful commit. Remove the files
+      // only when storage failed first or Postgres explicitly rejected the write.
+      discardFiles = false;
+      const { error } = await (id
+        ? db.rpc("maestro_replace_exhibition_asset", {
+            asset_id: id,
+            expected_revision: asset.revision,
+            replacement: values,
+          })
+        : table(db, "exhibition_assets").insert(values));
+      discardFiles = [
+        "40001",
+        "P0002",
+        "22023",
+        "23505",
+        "23514",
+        "23502",
+      ].includes(error?.code);
+      if (error?.code === "40001")
+        fail("This exhibition asset changed. Refresh before saving.", 409);
+      if (error?.code === "P0002") fail("Exhibition asset not found.", 404);
+      if (error?.code === "22023")
+        fail("A replacement must have the same kind.", 400);
+      if (error?.code === "23505")
+        fail("An active floor plan or design group already exists.", 409);
+      if (error)
+        fail("The operation could not be saved. Please try again.", 409);
+    } catch (error) {
+      if (discardFiles && stagedPaths.length)
+        await storage.remove(stagedPaths).catch(() => {});
+      throw error;
+    }
   };
   const touch = async (id) =>
     checked(db.rpc("maestro_touch_sponsor", { sponsor: id }));
@@ -236,6 +388,36 @@ export function createHandler(db, { origins = [] } = {}) {
         return req.json();
       };
       if (path === "/me" && method === "GET") return json(publicUser(user));
+      if (route === "exhibition" && parts.length <= 3) {
+        if (!id && method === "GET") return json(await exhibition());
+        edit();
+        if (id) z.string().uuid().parse(id);
+        if (method === "POST" && (!id || action === "replace")) {
+          await saveExhibitVersion(req, id);
+          return json(await exhibition(), 201);
+        }
+        if (id && action === "placements" && method === "PUT") {
+          const { revision, placements } =
+            exhibitionPlacementUpdateSchema.parse(await body());
+          const previous = await exhibitVersion(id);
+          if (previous.kind !== "floor-plan")
+            fail("Only floor plans can have sponsor placements.");
+          assertCurrentExhibit(previous, revision);
+          await assertExhibitionSponsors(placements);
+          const updated = await checked(
+            table(db, "exhibition_assets")
+              .update({ placements, revision: revision + 1 })
+              .eq("id", id)
+              .eq("revision", revision)
+              .eq("is_current", true)
+              .select("id")
+              .maybeSingle(),
+          );
+          if (!updated)
+            fail("This exhibition asset changed. Refresh before saving.", 409);
+          return json(await exhibition());
+        }
+      }
       if (route === "sponsors") {
         if (method === "GET")
           return json(id ? await one(id) : await sponsors());

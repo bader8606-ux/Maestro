@@ -49,6 +49,7 @@ import "./styles.css";
 import "./identity.css";
 import { originalIdentity } from "./brand";
 import { api, request, attachmentUrl, connectionMissing } from "./api";
+import Exhibition from "./Exhibition";
 
 type User = {
   id: string;
@@ -392,6 +393,7 @@ function App() {
     [brand, setBrand] = useState<Brand>(originalIdentity);
   const [page, setPage] = useState<Page>("dashboard"),
     [notice, setNotice] = useState<Notice | null>(null),
+    [showExhibition, setShowExhibition] = useState(false),
     [active, setActive] = useState<Sponsor | null>(null);
   const notify = (message: string, error = false) =>
     setNotice({ message, error });
@@ -428,6 +430,7 @@ function App() {
     const expire = () => {
       setUser(null);
       setActive(null);
+      setShowExhibition(false);
       notify("Your session expired. Please sign in again.", true);
     };
     window.addEventListener("session-expired", expire);
@@ -500,6 +503,7 @@ function App() {
       setUser(null);
       setSponsors([]);
       setActive(null);
+      setShowExhibition(false);
     } catch (e) {
       notify((e as Error).message, true);
     }
@@ -521,6 +525,17 @@ function App() {
             <small>DIGITAL GOVERNMENT FORUM</small>
           </div>
           <div className="single-actions">
+            <button
+              className="secondary"
+              onClick={() => setShowExhibition(!showExhibition)}
+            >
+              {showExhibition ? (
+                <LayoutDashboard size={16} />
+              ) : (
+                <Building2 size={16} />
+              )}
+              {showExhibition ? "Sponsor dashboard" : "Exhibition"}
+            </button>
             <button className="secondary" onClick={() => setPage("packages")}>
               <Layers3 size={16} />
               Sponsorship Packages
@@ -553,15 +568,20 @@ function App() {
           </div>
         </header>
         <div className="page-content">
-          <Dashboard
-            sponsors={sponsors}
-            packages={packages}
-            editable={editable}
-            open={setActive}
-            notify={notify}
-            refresh={load}
-            sponsorOnly={false}
-          />
+          <div hidden={showExhibition}>
+            <Dashboard
+              sponsors={sponsors}
+              packages={packages}
+              editable={editable}
+              open={setActive}
+              notify={notify}
+              refresh={load}
+              sponsorOnly={false}
+            />
+          </div>
+          {showExhibition && (
+            <Exhibition sponsors={sponsors} editable={editable} />
+          )}
           <footer className="footer">
             <span>
               MAESTRO <span className="footer-dot">·</span> Digital Government

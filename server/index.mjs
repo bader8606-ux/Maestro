@@ -30,6 +30,7 @@ import {
   detectAttachmentType,
   DOCX_MIME,
 } from "../supabase/functions/maestro-api/document-files.mjs";
+import { registerExhibitionRoutes } from "./exhibition.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = path.resolve(process.env.DATA_DIR || "/workspace/maestro-data");
@@ -517,6 +518,14 @@ function saveFile(file, imagesOnly = false, kind = "") {
 function writeFile(meta, file) {
   writeFileSync(path.join(uploadDir, meta.file), file.buffer, { mode: 0o600 });
 }
+registerExhibitionRoutes(app, {
+  db,
+  edit,
+  upload,
+  uploadDir,
+  saveFile,
+  writeFile,
+});
 function touch(id) {
   db.prepare(
     "UPDATE sponsors SET updated_at=?,revision=revision+1 WHERE id=?",

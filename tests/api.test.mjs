@@ -176,6 +176,7 @@ await test("Persistent sponsor management workflow", async (t) => {
       },
     );
     let pkg, s, attachment, poAttachment, viewerCookie, editorCookie, viewerId;
+    let originalPlan, currentPlan;
     await t.test(
       "Rejects CSRF, bad credentials, and invalid input",
       async () => {
@@ -558,6 +559,250 @@ await test("Persistent sponsor management workflow", async (t) => {
       },
     );
     await t.test(
+      "Protects exhibition files, edits floor-plan pins and retains prior versions",
+      async () => {
+        const plan = (options = {}) => {
+          const form = new FormData();
+          const values = {
+            kind: "floor-plan",
+            title: "Test exhibition",
+            group: "",
+            sourceDate: "2026-11-30",
+            approval: "preliminary",
+            ...options.fields,
+          };
+          Object.entries(values).forEach(([key, value]) =>
+            form.append(key, String(value)),
+          );
+          form.append(
+            "file",
+            new Blob([options.bytes || png]),
+            options.filename || "map.png",
+          );
+          if (options.preview)
+            form.append("preview", new Blob([png]), "preview.png");
+          return form;
+        };
+        const anonymous = "";
+        assert.equal(
+          (await request("/exhibition", "GET", undefined, anonymous)).status,
+          401,
+        );
+        assert.deepEqual(
+          await json("/exhibition", "GET", undefined, viewerCookie),
+          { assets: [] },
+        );
+        assert.equal(
+          (await request("/exhibition", "POST", plan(), viewerCookie)).status,
+          403,
+        );
+        const pdf = Buffer.from("%PDF-1.4\nTest exhibition fixture.");
+        assert.equal(
+          (
+            await request(
+              "/exhibition",
+              "POST",
+              plan({ filename: "plan.pdf", bytes: pdf }),
+              editorCookie,
+            )
+          ).status,
+          400,
+        );
+        assert.equal(
+          (
+            await request(
+              "/exhibition",
+              "POST",
+              plan({
+                fields: { kind: "render" },
+                filename: "render.pdf",
+                bytes: pdf,
+              }),
+              editorCookie,
+            )
+          ).status,
+          400,
+        );
+        const pin = { sponsorId: s.id, x: 0.15, y: 0.3, designGroup: "Silver" };
+        const created = await json(
+          "/exhibition",
+          "POST",
+          plan({
+            filename: "layout-v1.pdf",
+            bytes: pdf,
+            preview: true,
+            fields: { placements: JSON.stringify([pin]) },
+          }),
+          editorCookie,
+        );
+        [originalPlan] = created.assets;
+        assert.equal(originalPlan.current, true);
+        assert.equal(originalPlan.version, 1);
+        assert.equal(originalPlan.sourceDate, "2026-11-30");
+        assert.deepEqual(originalPlan.placements, [pin]);
+        const relative = (url) => url.slice("/api".length);
+        assert.equal(
+          (
+            await request(
+              relative(originalPlan.url),
+              "GET",
+              undefined,
+              anonymous,
+            )
+          ).status,
+          401,
+        );
+        const preview = await request(
+          relative(originalPlan.previewUrl),
+          "GET",
+          undefined,
+          viewerCookie,
+        );
+        assert.equal(preview.headers.get("content-type"), "image/png");
+        assert.deepEqual(Buffer.from(await preview.arrayBuffer()), png);
+        const pinRoute = "/exhibition/" + originalPlan.id + "/placements";
+        const moved = { ...pin, y: 0.9 };
+        assert.equal(
+          (
+            await request(
+              pinRoute,
+              "PUT",
+              { revision: 1, placements: [moved] },
+              viewerCookie,
+            )
+          ).status,
+          403,
+        );
+        assert.equal(
+          (
+            await request(
+              pinRoute,
+              "PUT",
+              { revision: 1, placements: [moved, moved] },
+              editorCookie,
+            )
+          ).status,
+          400,
+        );
+        assert.equal(
+          (
+            await request(
+              pinRoute,
+              "PUT",
+              {
+                revision: 1,
+                placements: [{ ...moved, sponsorId: randomUUID() }],
+              },
+              editorCookie,
+            )
+          ).status,
+          400,
+        );
+        const movedPlan = (
+          await json(
+            pinRoute,
+            "PUT",
+            { revision: 1, placements: [moved] },
+            editorCookie,
+          )
+        ).assets[0];
+        assert.deepEqual(movedPlan.placements, [moved]);
+        assert.equal(movedPlan.revision, 2);
+        const replacementRoute = "/exhibition/" + originalPlan.id + "/replace";
+        const replace = (revision) =>
+          plan({
+            filename: "layout-v2.png",
+            fields: { revision, approval: "approved" },
+          });
+        assert.equal(
+          (await request(replacementRoute, "POST", replace(2), viewerCookie))
+            .status,
+          403,
+        );
+        assert.equal(
+          (await request(replacementRoute, "POST", replace(1), editorCookie))
+            .status,
+          409,
+        );
+        const replacements = await Promise.all([
+          request(replacementRoute, "POST", replace(2), editorCookie),
+          request(replacementRoute, "POST", replace(2), editorCookie),
+        ]);
+        assert.deepEqual(
+          replacements.map((response) => response.status).sort(),
+          [201, 409],
+        );
+        const { assets } = await json(
+          "/exhibition",
+          "GET",
+          undefined,
+          viewerCookie,
+        );
+        currentPlan = assets.find((asset) => asset.current);
+        const retiredPlan = assets.find(
+          (asset) => asset.id === originalPlan.id,
+        );
+        assert.equal(assets.length, 2);
+        assert.notEqual(currentPlan.id, originalPlan.id);
+        assert.equal(currentPlan.seriesId, originalPlan.seriesId);
+        assert.equal(currentPlan.version, 2);
+        assert.equal(currentPlan.approval, "approved");
+        assert.deepEqual(currentPlan.placements, []);
+        assert.deepEqual(retiredPlan.placements, [moved]);
+        assert.equal(retiredPlan.current, false);
+        const oldDownload = await request(
+          relative(originalPlan.url) + "?download=1",
+          "GET",
+          undefined,
+          viewerCookie,
+        );
+        assert.match(
+          oldDownload.headers.get("content-disposition"),
+          /^attachment/,
+        );
+        assert.deepEqual(Buffer.from(await oldDownload.arrayBuffer()), pdf);
+        assert.equal(
+          (await request("/exhibition", "POST", plan(), editorCookie)).status,
+          409,
+        );
+        const guide = (
+          await json(
+            "/exhibition",
+            "POST",
+            plan({
+              fields: { kind: "booth-design", group: "Silver" },
+              filename: "guide.pdf",
+              bytes: pdf,
+              preview: true,
+            }),
+            editorCookie,
+          )
+        ).assets.find((asset) => asset.kind === "booth-design");
+        assert.equal(
+          (
+            await request(
+              relative(guide.previewUrl),
+              "GET",
+              undefined,
+              viewerCookie,
+            )
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await request(
+              "/exhibition",
+              "POST",
+              plan({ fields: { kind: "booth-design", group: "silver" } }),
+              editorCookie,
+            )
+          ).status,
+          409,
+        );
+      },
+    );
+    await t.test(
       "Exports English Excel and PDF with actual finances and no invented records",
       async () => {
         await json("/brand", "PUT", {
@@ -618,6 +863,22 @@ await test("Persistent sponsor management workflow", async (t) => {
         assert.equal((await json("/brand")).configured, true);
         assert.equal((await request("/brand/logo")).status, 200);
         assert.equal((await json("/me")).role, "admin");
+        const { assets } = await json(
+          "/exhibition",
+          "GET",
+          undefined,
+          viewerCookie,
+        );
+        assert.equal(assets.length, 3);
+        assert.equal(
+          assets.find((asset) => asset.current && asset.kind === "floor-plan")
+            .id,
+          currentPlan.id,
+        );
+        assert.equal(
+          (await request(originalPlan.url.slice("/api".length))).status,
+          200,
+        );
       },
     );
     await t.test(

@@ -22,6 +22,7 @@ let handler = createHandler(db, { origins: [origin] });
 const users = [],
   sponsorIds = [],
   packageIds = [];
+const exhibitionTestPrefix = "Cloud exhibition " + randomUUID();
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4XmP4DwQACfsD/YcUtbcAAAAASUVORK5CYII=",
   "base64",
@@ -319,6 +320,212 @@ await test("Supabase Auth, database, private storage and API integration", async
       );
     });
     await t.test(
+      "private exhibition versions, previews and placement revisions",
+      async () => {
+        const exhibit = (kind, filename, revision, group = "") => {
+          const payload = new FormData();
+          const pdf = filename.endsWith(".pdf");
+          const fields = {
+            kind,
+            title: exhibitionTestPrefix + " " + filename,
+            group,
+            sourceDate: "2026-12-04",
+            approval: "approved",
+          };
+          for (const [key, value] of Object.entries(fields))
+            payload.set(key, value);
+          payload.set(
+            "file",
+            pdf
+              ? file(filename, Buffer.from("%PDF-1.4\n"), "application/pdf")
+              : file(filename, png),
+          );
+          if (pdf) payload.set("preview", file("preview.png", png));
+          if (revision !== undefined) payload.set("revision", String(revision));
+          return payload;
+        };
+        assert.equal((await request("/exhibition")).status, 401);
+        assert.ok(
+          (await viewer.auth.from("maestro_exhibition_assets").select("id"))
+            .error,
+        );
+        assert.equal(
+          (
+            await request(
+              "/exhibition",
+              "POST",
+              exhibit("floor-plan", "floor.pdf"),
+              viewer.token,
+            )
+          ).status,
+          403,
+        );
+        const noPreview = exhibit("floor-plan", "floor.pdf");
+        noPreview.delete("preview");
+        assert.equal(
+          (await request("/exhibition", "POST", noPreview, editor.token))
+            .status,
+          400,
+        );
+
+        const newPlans = await Promise.all(
+          ["floor-a.pdf", "floor-b.pdf"].map((name) =>
+            request(
+              "/exhibition",
+              "POST",
+              exhibit("floor-plan", name),
+              editor.token,
+            ),
+          ),
+        );
+        assert.deepEqual(newPlans.map((r) => r.status).sort(), [201, 409]);
+        const {
+          assets: [first],
+        } = await newPlans.find((r) => r.status === 201).json();
+        assert.equal(first.version, 1);
+        assert.equal(first.revision, 1);
+        assert.equal(first.current, true);
+        assert.equal(first.mime, "application/pdf");
+        assert.deepEqual(first.placements, []);
+        assert.deepEqual(
+          Buffer.from(await (await fetch(first.previewUrl)).arrayBuffer()),
+          png,
+        );
+        assert.equal(await (await fetch(first.url)).text(), "%PDF-1.4\n");
+        assert.equal(
+          (
+            await fetch(
+              first.url
+                .replace("/object/sign/", "/object/public/")
+                .split("?")[0],
+            )
+          ).ok,
+          false,
+        );
+
+        const venue = {
+          sponsorId: sponsor.id,
+          x: 0.25,
+          y: 0.75,
+          designGroup: "Gold 5x5",
+        };
+        const placementPath = "/exhibition/" + first.id + "/placements";
+        assert.equal(
+          (
+            await request(
+              placementPath,
+              "PUT",
+              { revision: 1, placements: [{ ...venue, x: 2 }] },
+              editor.token,
+            )
+          ).status,
+          400,
+        );
+        assert.equal(
+          (
+            await request(
+              placementPath,
+              "PUT",
+              {
+                revision: 1,
+                placements: [{ ...venue, sponsorId: randomUUID() }],
+              },
+              editor.token,
+            )
+          ).status,
+          400,
+        );
+        const {
+          assets: [withPin],
+        } = await good(
+          placementPath,
+          "PUT",
+          { revision: 1, placements: [venue] },
+          editor.token,
+        );
+        assert.equal(withPin.revision, 2);
+        assert.deepEqual(withPin.placements, [venue]);
+        const replacePath = "/exhibition/" + first.id + "/replace";
+        assert.equal(
+          (
+            await request(
+              replacePath,
+              "POST",
+              exhibit("floor-plan", "stale.pdf", 1),
+              editor.token,
+            )
+          ).status,
+          409,
+        );
+        const replacements = await Promise.all(
+          ["update-a.pdf", "update-b.pdf"].map((name) =>
+            request(
+              replacePath,
+              "POST",
+              exhibit("floor-plan", name, 2),
+              editor.token,
+            ),
+          ),
+        );
+        assert.deepEqual(replacements.map((r) => r.status).sort(), [201, 409]);
+        const {
+          assets: [current, archived],
+        } = await good("/exhibition", "GET", undefined, viewer.token);
+        assert.notEqual(current.id, first.id);
+        assert.equal(current.seriesId, first.seriesId);
+        assert.equal(current.version, 2);
+        assert.equal(current.current, true);
+        assert.deepEqual(current.placements, []);
+        assert.equal(archived.id, first.id);
+        assert.equal(archived.current, false);
+        assert.deepEqual(archived.placements, [venue]);
+        assert.deepEqual(
+          Buffer.from(await (await fetch(archived.previewUrl)).arrayBuffer()),
+          png,
+        );
+        assert.equal(
+          (
+            await request(
+              placementPath,
+              "PUT",
+              { revision: 2, placements: [] },
+              editor.token,
+            )
+          ).status,
+          409,
+        );
+
+        const { assets: withDesign } = await good(
+          "/exhibition",
+          "POST",
+          exhibit("booth-design", "guide.pdf", undefined, "Gold 5x5"),
+          editor.token,
+        );
+        assert.ok(withDesign.find((a) => a.kind === "booth-design").previewUrl);
+        assert.equal(
+          (
+            await request(
+              "/exhibition",
+              "POST",
+              exhibit("booth-design", "duplicate.pdf", undefined, "GOLD 5X5"),
+              editor.token,
+            )
+          ).status,
+          409,
+        );
+        const { assets: withRender } = await good(
+          "/exhibition",
+          "POST",
+          exhibit("render", "render.png"),
+          editor.token,
+        );
+        assert.equal(
+          withRender.find((a) => a.kind === "render").previewUrl,
+          null,
+        );
+      },
+    );
+    await t.test(
       "private files, ownership, replacement and deletion",
       async () => {
         sponsor = await good(
@@ -606,6 +813,26 @@ await test("Supabase Auth, database, private storage and API integration", async
       },
     );
   } finally {
+    const { data: exhibitionAssets } = await db
+      .from("maestro_exhibition_assets")
+      .select("id,path,preview_path")
+      .like("title", exhibitionTestPrefix + "%");
+    if (exhibitionAssets?.length) {
+      await db
+        .from("maestro_exhibition_assets")
+        .delete()
+        .in(
+          "id",
+          exhibitionAssets.map((a) => a.id),
+        );
+      await db.storage
+        .from("maestro-files")
+        .remove(
+          exhibitionAssets.flatMap((a) =>
+            [a.path, a.preview_path].filter(Boolean),
+          ),
+        );
+    }
     for (const id of sponsorIds) {
       const { data: files } = await db
         .from("maestro_attachments")
