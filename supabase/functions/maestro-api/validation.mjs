@@ -24,6 +24,7 @@ const date = z
         new Date(v).toISOString().slice(0, 10) === v),
     "Enter a valid date.",
   );
+export const logoBackgroundSchema = z.enum(["light", "dark"]).optional();
 export const sponsorSchema = z.object({
   name: z.string().trim().min(1, "Sponsor Name is required.").max(200),
   packageId: z.string().uuid().or(z.literal("")),
@@ -49,6 +50,7 @@ export const sponsorSchema = z.object({
   consideration: z.string().trim().max(1000).optional(),
   boothSize: z.string().trim().max(200).optional(),
   boothLocation: z.string().trim().max(500).optional(),
+  logoBackground: logoBackgroundSchema,
   payments: z
     .array(
       z.object({

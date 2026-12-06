@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   sponsorSchema,
+  logoBackgroundSchema,
   packageSchema,
   userSchema,
   accessSchema,
@@ -442,6 +443,20 @@ export function createHandler(db, { origins = [] } = {}) {
             return json(await one(row.id), 201);
           }
           const revision = z.number().int().positive().parse(input.revision);
+          if (data.logoBackground === undefined) {
+            const previous = await checked(
+              table(db, "sponsors")
+                .select("data")
+                .eq("id", id)
+                .eq("revision", revision)
+                .maybeSingle(),
+            );
+            const existing = logoBackgroundSchema.safeParse(
+              previous?.data.logoBackground,
+            );
+            if (existing.success && existing.data !== undefined)
+              data.logoBackground = existing.data;
+          }
           const row = await checked(
             table(db, "sponsors")
               .update({

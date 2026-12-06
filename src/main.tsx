@@ -138,6 +138,7 @@ type Sponsor = {
   received: number;
   outstanding: number | null;
   attachments: Attachment[];
+  logoBackground?: LogoBackground;
 };
 type Brand = {
   organization: "MAESTRO";
@@ -1308,8 +1309,10 @@ function CompleteRecord({
       <header>
         <div className="record-name">
           <SponsorLogoDisplay
+            key={s.id + ":" + (s.logoBackground ?? "light")}
             sponsorName={s.name}
             logo={s.attachments.find((a) => a.kind === "logo")}
+            savedBackground={s.logoBackground}
             preview={setPreview}
             nameHeading
           />
@@ -1475,7 +1478,11 @@ function CompleteRecord({
         </div>
       )}
       {preview && (
-        <Preview attachment={preview} close={() => setPreview(null)} />
+        <Preview
+          attachment={preview}
+          logoBackground={s.logoBackground}
+          close={() => setPreview(null)}
+        />
       )}
     </article>
   );
@@ -1485,9 +1492,11 @@ type LogoBackground = "light" | "dark";
 function LogoBackgroundControls({
   background,
   change,
+  disabled,
 }: {
   background: LogoBackground;
   change: (background: LogoBackground) => void;
+  disabled?: boolean;
 }) {
   return (
     <div
@@ -1504,6 +1513,7 @@ function LogoBackgroundControls({
             value === "light" ? "Light background" : "Dark background"
           }
           aria-pressed={background === value}
+          disabled={disabled}
           onClick={() => change(value)}
         >
           <span
@@ -1519,6 +1529,8 @@ function LogoBackgroundControls({
 function SponsorLogoDisplay({
   sponsorName,
   logo,
+  savedBackground = "light",
+  changeBackground,
   pending = false,
   busy = false,
   choose,
@@ -1527,13 +1539,16 @@ function SponsorLogoDisplay({
 }: {
   sponsorName: string;
   logo?: Attachment;
+  savedBackground?: LogoBackground;
+  changeBackground?: (background: LogoBackground) => void;
   pending?: boolean;
   busy?: boolean;
   choose?: () => void;
   preview: (attachment: Attachment) => void;
   nameHeading?: boolean;
 }) {
-  const [background, setBackground] = useState<LogoBackground>("light");
+  const [previewBackground, setPreviewBackground] = useState<LogoBackground>();
+  const background = previewBackground ?? savedBackground;
   const contents = logo ? (
     <img src={attachmentUrl(logo)} alt={(sponsorName || "Sponsor") + " logo"} />
   ) : pending ? (
@@ -1577,7 +1592,11 @@ function SponsorLogoDisplay({
           {sponsorName || "Sponsor name not entered"}
         </strong>
       )}
-      <LogoBackgroundControls background={background} change={setBackground} />
+      <LogoBackgroundControls
+        background={background}
+        change={changeBackground ?? setPreviewBackground}
+        disabled={busy}
+      />
       {choose && (
         <button
           type="button"
@@ -1595,7 +1614,12 @@ function SponsorLogoDisplay({
 function SponsorAvatar({ sponsor }: { sponsor: Sponsor }) {
   const logo = sponsor.attachments.find((a) => a.kind === "logo");
   return (
-    <div className={"sponsor-avatar" + (logo ? " has-logo" : "")}>
+    <div
+      className={
+        "sponsor-avatar" +
+        (logo ? " has-logo logo-background-" + (sponsor.logoBackground ?? "light") : "")
+      }
+    >
       {logo ? (
         <img src={attachmentUrl(logo)} alt={sponsor.name + " logo"} />
       ) : (
@@ -2293,6 +2317,15 @@ function SponsorPanel({
                     <SponsorLogoDisplay
                       sponsorName={draft.name}
                       logo={displayedLogo}
+                      savedBackground={draft.logoBackground}
+                      changeBackground={
+                        editable
+                          ? (background) => {
+                              if (background !== (draft.logoBackground ?? "light"))
+                                set("logoBackground", background);
+                            }
+                          : undefined
+                      }
                       pending={Boolean(pendingLogo)}
                       busy={busy}
                       choose={
@@ -3063,7 +3096,11 @@ function SponsorPanel({
         </div>
       </form>
       {preview && (
-        <Preview attachment={preview} close={() => setPreview(null)} />
+        <Preview
+          attachment={preview}
+          logoBackground={draft.logoBackground}
+          close={() => setPreview(null)}
+        />
       )}
     </Modal>
   );
@@ -3071,12 +3108,14 @@ function SponsorPanel({
 function Preview({
   attachment,
   close,
+  logoBackground = "light",
 }: {
   attachment: Attachment;
   close: () => void;
+  logoBackground?: LogoBackground;
 }) {
   const [zoom, setZoom] = useState(1);
-  const [background, setBackground] = useState<LogoBackground>("light");
+  const [background, setBackground] = useState(logoBackground);
   const isLogo = attachment.kind === "logo";
   return (
     <div

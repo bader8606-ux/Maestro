@@ -316,7 +316,8 @@ button.sponsor-logo-frame {
   color: #303841;
 }
 .logo-background-dark,
-.sponsor-logo-frame.logo-background-dark {
+.sponsor-logo-frame.logo-background-dark,
+.sponsor-avatar.has-logo.logo-background-dark {
   background: #101418;
   color: #d7e2ed;
 }

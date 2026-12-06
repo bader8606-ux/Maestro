@@ -326,15 +326,16 @@ await test("Sponsor logos are clear, previewable and editable without altering f
     );
 
     await t.test(
-      "Light and dark backgrounds are presentation only and leave saved file bytes, metadata and revision unchanged",
+      "Preview and discarded background changes leave saved file bytes, metadata and revision unchanged",
       async () => {
         await changeBackground(dialog.locator(".sponsor-logo-display"));
         assert.equal(
           await dialog
             .getByRole("button", { name: "Save Changes", exact: true })
             .isEnabled(),
-          false,
+          true,
         );
+        page.once("dialog", (confirmation) => confirmation.accept());
         await dialog
           .getByRole("button", { name: "Cancel", exact: true })
           .click();
@@ -393,6 +394,7 @@ await test("Sponsor logos are clear, previewable and editable without altering f
           .getByRole("button", { name: "Remove selected logo", exact: true })
           .click();
         await display.getByText("No logo uploaded", { exact: true }).waitFor();
+        page.once("dialog", (confirmation) => confirmation.accept());
         await dialog
           .getByRole("button", { name: "Cancel", exact: true })
           .click();
@@ -720,6 +722,34 @@ await test("Sponsor logos are clear, previewable and editable without altering f
         assert.deepEqual(errors, []);
       },
     );
+
+    await t.test("A saved dark background survives reload without changing the logo", async () => {
+      await page.setViewportSize({ width: 1280, height: 1000 });
+      await open();
+      await dialog.getByRole("button", { name: "Dark background" }).click();
+      await dialog.getByRole("button", { name: "Save Changes" }).click();
+      await page.getByText("Sponsor updated successfully.", { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+      const current = await snapshot();
+      assert.equal(current.sponsor.logoBackground, "dark");
+      assert.deepEqual(current.sponsor.attachments, original.sponsor.attachments);
+      assert.equal(current.fileHash, original.fileHash);
+      assert.equal(mutations.length, 1);
+      await page.reload();
+
+      const row = page.getByRole("row").filter({ hasText: sponsorName });
+      await row.locator(".sponsor-avatar.logo-background-dark").waitFor();
+      await row.getByRole("button", { name: "View " + sponsorName }).click();
+      await record().locator(".sponsor-logo-frame.logo-background-dark").waitFor();
+      await record().getByRole("button", { name: "Preview sponsor logo" }).click();
+      await page.locator(".preview-body.logo-background-dark").waitFor();
+      await page.getByRole("button", { name: "Close preview" }).click();
+
+      await open();
+      assert.equal(await dialog.getByRole("button", { name: "Dark background" }).getAttribute("aria-pressed"), "true");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    });
   } finally {
     if (browser) await browser.close();
     await new Promise((resolve) => {

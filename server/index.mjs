@@ -31,6 +31,7 @@ import {
   DOCX_MIME,
 } from "../supabase/functions/maestro-api/document-files.mjs";
 import { registerExhibitionRoutes } from "./exhibition.mjs";
+import { logoBackgroundSchema } from "../supabase/functions/maestro-api/validation.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = path.resolve(process.env.DATA_DIR || "/workspace/maestro-data");
@@ -329,6 +330,7 @@ const sponsorSchema = z.object({
   consideration: z.string().trim().max(1000).optional(),
   boothSize: z.string().trim().max(200).optional(),
   boothLocation: z.string().trim().max(500).optional(),
+  logoBackground: logoBackgroundSchema,
   payments: z
     .array(
       z.object({
@@ -419,6 +421,13 @@ app.put("/api/sponsors/:id", edit, (req, res) => {
       error:
         "This sponsor changed since you opened it. Close and reopen the record to load the latest data before saving.",
     });
+  if (input.logoBackground === undefined) {
+    const existing = logoBackgroundSchema.safeParse(
+      JSON.parse(row.data).logoBackground,
+    );
+    if (existing.success && existing.data !== undefined)
+      input.logoBackground = existing.data;
+  }
   db.prepare(
     "UPDATE sponsors SET data=?,updated_at=?,revision=revision+1 WHERE id=?",
   ).run(JSON.stringify(input), new Date().toISOString(), row.id);
